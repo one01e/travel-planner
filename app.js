@@ -46,10 +46,10 @@ function choose(t){
   trip=t;day=t?Math.max(0,t.days.findIndex((d,i)=>dateAt(t.start,i)===dayNow())):0;
   mapDay=day;tab=0;query=region='';filter='전체';
 }
-async function openLink(){
-  const hash=location.hash;
+async function openLink(input){
+  const hash=input?input.slice(input.indexOf('#')):location.hash;
   if(!hash)return;
-  history.replaceState(null,'',location.pathname+location.search);
+  if(!input)history.replaceState(null,'',location.pathname+location.search);
   const parts=/^#open=([a-f0-9]{20})\.([a-zA-Z0-9_-]{43})$/.exec(hash);
   if(!parts)throw Error('전용 링크가 잘렸어요. 주소 전체를 다시 열어 주세요.');
   const [,id,key]=parts;
@@ -60,7 +60,9 @@ async function openLink(){
     if(t.id!==id)throw Error();
     let existing=trips.find(a=>a.id===id);
     if(!existing)trips.unshift(t);
-    choose(existing||t);save();
+    choose(existing||t);
+    $('#error').hidden=true;
+    if(!input)save();
   }catch{throw Error('일정을 열지 못했어요. 인터넷 연결을 확인하고 원래 전용 링크로 다시 열어 주세요.')}
 }
 async function init(){
@@ -179,7 +181,8 @@ async function renderMap(){
 }
 function home(){
   return `<section class="hero welcome"><h1>나의 여행</h1><p>${trips.length?'이 기기에 저장한 여행 '+trips.length+'개':'여행 이름과 날짜부터 정해 보세요.'}</p></section>
-    <section class="library"><div class="bar"><h2>${trips.length?'여행 목록':'첫 여행 만들기'}</h2>${action('import',ico('open',18)+'파일 불러오기','quiet')}</div>
+    <section class="library"><div class="links tools">${action('pasteLink',ico('arrow',17)+'전용 링크 열기','outline')}${action('import',ico('open',17)+'파일 불러오기','outline')}</div>
+    <div class="bar" style="margin-top:24px"><h2>${trips.length?'여행 목록':'첫 여행 만들기'}</h2></div>
     ${trips.length?tripButtons():tripFields(null)}
     <p class="hint">여행은 이 브라우저에 저장돼요. 다른 기기에서는 전용 링크를 열거나 저장한 여행 파일을 불러오세요.</p></section>`;
 }
@@ -261,11 +264,19 @@ function finish(msg,top=false){
   if(save())toast(msg);
   render(top);
 }
-document.addEventListener('submit',event=>{
+document.addEventListener('submit',async event=>{
   event.preventDefault();
   const f=event.target,{form:type,id}=f.dataset;
   const value=Object.fromEntries([...new FormData(f)].map(([k,v])=>[k,v.trim()]));
   try{
+    if(type==='link'){
+      if(!value.link.includes('#open='))throw Error('받은 전용 링크 전체를 붙여 넣으세요.');
+      const submit=event.submitter;
+      if(submit)submit.disabled=true;
+      try{await openLink(value.link)}finally{if(submit)submit.disabled=false}
+      finish('여행을 열었어요.',true);
+      return;
+    }
     if('name'in value&&!value.name)throw Error('이름을 입력해 주세요.');
     if(type==='trip'){
       const n=duration(value.start,value.end),t=id?trip:{id:uid(),days:[],checks:[]};
@@ -334,7 +345,8 @@ document.addEventListener('click',event=>{
   const {act:a,id}=b.dataset;
   switch(a){
     case 'home':choose(null);render(true);break;
-    case 'trips':modal('내 여행',tripButtons()+action('new',ico('plus')+'새 여행','primary wide')+
+    case 'pasteLink':modal('전용 링크 열기',form('link','',field('여행 링크','link','','required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…#open=…"')+'<p class="hint">처음 받은 링크를 붙여 넣으세요. 이미 저장한 여행은 이 기기에서 수정한 내용으로 열려요.</p>','여행 열기'));break;
+    case 'trips':modal('내 여행',tripButtons()+action('new',ico('plus')+'새 여행','primary wide')+action('pasteLink',ico('arrow',17)+'전용 링크 열기','outline wide')+
       `<div class="links tools">${action('import',ico('open',16)+'파일 불러오기','outline')}${trip?action('export',ico('save',16)+'현재 여행 저장','outline'):''}</div><p class="hint">이 브라우저에만 저장돼요. 기기를 바꾸거나 브라우저 데이터를 지우기 전에 여행별로 파일을 저장해 주세요. 내보낸 파일에는 일정과 메모가 그대로 포함돼요.</p>`);break;
     case 'select':choose(trips.find(t=>t.id===id));finish('여행을 열었어요.',true);break;
     case 'settings':modal('여행 설정',tripFields(trip));break;

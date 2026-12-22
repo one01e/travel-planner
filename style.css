@@ -180,8 +180,16 @@ summary{color:var(--blue);font-weight:600;cursor:pointer;padding:12px 0}
  .header,main,#error{width:calc(100% - 24px)}
  .hero{padding:14px}.hero p{font-size:12px}.hero h1{font-size:26px}
  .brand{font-size:18px}.dates button span{font-size:12px}
- .timed .stopMain{grid-template-columns:48px minmax(0,1fr);gap:6px}
+ .timed .stopMain{grid-template-columns:54px minmax(0,1fr);gap:6px}
+ .slot{font-size:12.5px;word-break:keep-all}
  .modalBody{padding-inline:14px}.maplink svg{display:none}.maplink{min-width:44px}
  .pair{grid-template-columns:1fr}
+}
+.block>.dates button[data-act="mapDay"]{min-width:calc(20% - 5px)}
+@media(max-width:680px){
+ .block>.dates button[data-act="mapDay"]{padding-inline:2px;font-size:13px}
+ .block>.dates button[data-act="mapDay"] span{font-size:12px;letter-spacing:-.05em}
+ .links:has(.naver){display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .links:has(.naver) a{padding:0 4px}
 }
 
