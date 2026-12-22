@@ -1,4 +1,4 @@
-const cacheName='travel-planner-shell-v1';
+const cacheName='travel-planner-shell-v2';
 const files=['./','./index.html','./model.js','./app.js','./style.css','./icon.png','./coast.webp','./app.webmanifest'];
 const paths=new Set(files.map(s=>new URL(s,self.registration.scope).pathname));
 self.addEventListener('install',e=>e.waitUntil(caches.open(cacheName).then(c=>c.addAll(files)).then(()=>self.skipWaiting())));

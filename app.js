@@ -31,36 +31,45 @@ const dates=t=>`${t.start.replaceAll('-','.')}${t.days.length>1?' – '+dateAt(t
 const len=t=>t.days.length===1?'당일치기':`${t.days.length-1}박 ${t.days.length}일`;
 const dayNow=()=>{const d=new Date();return new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
 const storageKey='travel-planner:1';
+const launchPattern=/^#open=([a-f0-9]{20})\.([a-zA-Z0-9_-]{43})$/;
+let launchLinks=Object.create(null);
 let trips=[],trip=null,day=0,tab=0,filter='전체',query='',region='',mapDay=0,map=null,toastTimer,previous='';
 const dialog=$('#dialog');
 function toast(s){clearTimeout(toastTimer);$('#toast').textContent=s;toastTimer=setTimeout(()=>$('#toast').textContent='',2800)}
 function warn(s){$('#error').hidden=false;$('#error').textContent=s}
 function save(){
   try{
-    const str=JSON.stringify({active:trip?.id,trips});
+    const str=JSON.stringify({active:trip?.id,trips,launchLinks});
     if((localStorage.getItem(storageKey)||'')!==previous){warn('다른 탭에서 내용이 바뀌었어요. 이 화면의 변경은 저장되지 않으니 파일로 내보낸 뒤 새로고침해 주세요.');return false}
     localStorage.setItem(storageKey,str);previous=str;return true
   }catch{warn('이 브라우저에 저장하지 못했어요. 닫기 전에 내 여행에서 파일로 저장해 주세요.');return false}
 }
-function choose(t){
+function updateLaunchURL(hash=''){
+  if(location.hash!==hash)history.replaceState(null,'',location.pathname+location.search+hash);
+}
+function choose(t,syncURL=true){
   trip=t;day=t?Math.max(0,t.days.findIndex((d,i)=>dateAt(t.start,i)===dayNow())):0;
   mapDay=day;tab=0;query=region='';filter='전체';
+  if(syncURL)updateLaunchURL(t?launchLinks[t.id]||'':'');
 }
 async function openLink(input){
   const hash=input?input.slice(input.indexOf('#')):location.hash;
   if(!hash)return;
-  if(!input)history.replaceState(null,'',location.pathname+location.search);
-  const parts=/^#open=([a-f0-9]{20})\.([a-zA-Z0-9_-]{43})$/.exec(hash);
+  const parts=launchPattern.exec(hash);
   if(!parts)throw Error('전용 링크가 잘렸어요. 주소 전체를 다시 열어 주세요.');
   const [,id,key]=parts;
   try{
-    const response=await fetch(`./${id}.json`,{cache:'no-store'});
-    if(!response.ok)throw Error();
-    const t=await unseal(await response.json(),key);
-    if(t.id!==id)throw Error();
     let existing=trips.find(a=>a.id===id);
-    if(!existing)trips.unshift(t);
-    choose(existing||t);
+    // An already opened private trip can launch offline. Keep local edits.
+    if(!existing||launchLinks[id]!==hash){
+      const response=await fetch(`./${id}.json`,{cache:'no-store'});
+      if(!response.ok)throw Error();
+      const t=await unseal(await response.json(),key);
+      if(t.id!==id)throw Error();
+      if(!existing){trips.unshift(t);existing=t}
+    }
+    launchLinks[id]=hash;
+    choose(existing);
     $('#error').hidden=true;
     if(!input)save();
   }catch{throw Error('일정을 열지 못했어요. 인터넷 연결을 확인하고 원래 전용 링크로 다시 열어 주세요.')}
@@ -70,10 +79,18 @@ async function init(){
     previous=localStorage.getItem(storageKey)||'';
     if(previous){
       const db=JSON.parse(previous);
-      trips=db.trips.map(validate);choose(trips.find(a=>a.id===db.active)||trips[0]||null);
+      trips=db.trips.map(validate);
+      for(const t of trips){
+        const link=db.launchLinks?.[t.id];
+        if(typeof link==='string'&&launchPattern.exec(link)?.[1]===t.id)launchLinks[t.id]=link;
+      }
+      choose(trips.find(a=>a.id===db.active)||trips[0]||null,false);
     }
   }catch{warn('저장된 여행을 읽지 못했어요. 브라우저의 저장 공간과 설정을 확인해 주세요.');previous='!'}
-  try{await openLink()}catch(e){warn(e.message)}
+  try{
+    if(location.hash)await openLink();
+    else if(trip&&launchLinks[trip.id])updateLaunchURL(launchLinks[trip.id]);
+  }catch(e){warn(e.message)}
   render();
 }
 const entries=()=>trip.days.flatMap(d=>d.entries);
@@ -248,7 +265,7 @@ function checkFields(c={}){
   modal(c.id?'준비물 편집':'준비물 추가',form('check',c.id,field('항목','name',c.name,'required maxlength="500"')+field('묶음','group',c.group||'준비물','list="groups" maxlength="80"')+`<datalist id="groups">${options(groups)}</datalist>`));
 }
 function remove(type,id){
-  if(type==='trip'){trips=trips.filter(t=>t.id!==id);choose(trips[0]||null)}
+  if(type==='trip'){delete launchLinks[id];trips=trips.filter(t=>t.id!==id);choose(trips[0]||null)}
   if(type==='entry'){
     for(const d of trip.days){
       d.entries=d.entries.filter(p=>p.id!==id);
