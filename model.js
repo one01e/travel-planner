@@ -41,7 +41,7 @@ const Planner = (() => {
       if(!Array.isArray(d.entries))bad();
       return {name:str(d.name),note:str(d.note),stay:d.stay?ident(d.stay):'',entries:d.entries.map(p=>{
         const a={id:key(p.id),name:str(p.name,true),ref:p.ref?ident(p.ref):'',cat:categories.includes(p.cat)?p.cat:'기타',
-          source:web(p.source),naver:web(p.naver),coords:coords(p.coords),official:!!p.official,option:!!p.option,fav:!!p.fav};
+          source:web(p.source),naver:web(p.naver),coords:coords(p.coords),official:!!p.official,option:!!p.option,fav:!!p.fav,mapOnly:p.mapOnly===true};
         for (const k of ['slot','time','region','address','description','phone','caution','kids','qualifier','hours'])a[k]=str(p[k]);
         return a;
       })};

@@ -128,11 +128,12 @@ function progress(){
   return `<div class="progressText"><b>${n} <small>/ ${total}개</small></b><span>${total?Math.round(100*n/total):0}%</span></div><progress value="${n}" max="${total||1}"></progress>`;
 }
 function schedule(){
-  const d=trip.days[day],stay=d.entries.find(p=>p.cat==='숙소')||find(d.stay);
+  const d=trip.days[day],stops=d.entries.filter(p=>!p.mapOnly);
+  const linkedStay=find(d.stay),stay=stops.find(p=>p.cat==='숙소')||(!linkedStay?.mapOnly&&linkedStay);
   const note=`<div class="memo"><div class="bar"><h3>${ico('note',19)} 하루 메모</h3>${iconBtn('dayEdit','edit','하루 메모 수정')}</div>${d.note?`<p>${esc(d.note)}</p>`:action('dayEdit','메모 추가','quiet')}</div>`;
   return `<div class="columns"><section class="timeline">${dateRow(day)}
     <div class="bar heading"><h2>${esc(d.name||`${day+1}일차`)} ${iconBtn('dayEdit','edit','일차 제목 편집')}</h2>${action('add',ico('plus',18)+'일정 추가','add')}</div>
-    <div class="stops">${d.entries.map(p=>row(p,true)).join('')||empty('아직 일정이 없어요.','add','첫 일정 추가')}</div>
+    <div class="stops">${stops.map(p=>row(p,true)).join('')||empty('아직 일정이 없어요.','add','첫 일정 추가')}</div>
     ${trip.days.length>day+1?action('day',`다음 날 · ${fmt(dateAt(trip.start,day+1))} ${ico('next',16)}`,'forward',day+1):''}</section>
     <aside>${note}${stay?`<div class="stay"><h3>${ico('bed')} 숙소</h3>${action('detail',esc(stay.name)+ico('next',17),'stayName',stay.id)}<p>${esc(stay.time||stay.address)}</p></div>`:''}
     <div class="packed">${action('tab','준비물 '+ico('next',17),'bar',3)}${progress()}</div></aside></div>`;
@@ -230,7 +231,7 @@ function detail(p){
   modal(p.name,`<div class="bar"><strong>${fmt(dateAt(trip.start,d))}　${esc(p.slot)} · ${esc(v.cat)}</strong>${iconBtn('fav','star','장소 저장',v.id,v.fav?'on':'')}</div>
     <p class="intro">${esc(p.time)}</p><div class="links">${buttons.join('')}</div>
     <dl>${fields.filter(([,text])=>text&&text!=='-').map(([name,text])=>`<dt>${name}</dt><dd>${esc(text)}</dd>`).join('')}</dl>
-    <div class="bar editTools">${action('edit',ico('edit',17)+'일정 편집','outline',p.id)}<div>${iconBtn('up','up','위로 이동',p.id)}${iconBtn('down','down','아래로 이동',p.id)}</div></div>`)
+    <div class="bar editTools">${action('edit',ico('edit',17)+(p.mapOnly?'장소 편집':'일정 편집'),'outline',p.id)}${p.mapOnly?'':`<div>${iconBtn('up','up','위로 이동',p.id)}${iconBtn('down','down','아래로 이동',p.id)}</div>`}</div>`)
 }
 const options=(arr,x)=>arr.map(v=>`<option ${v===x?'selected':''}>${esc(v)}</option>`).join('');
 function field(label,key,val='',attrs='',type='text'){
@@ -250,6 +251,7 @@ function entryFields(p={}){
    <div class="pair">${field('시간대','slot',p.slot,'maxlength="24" placeholder="오후 또는 14:00"')}<label>분류<select name="cat">${options(categories,p.cat)}</select></label></div>
    ${field('일정 메모','time',p.time,'maxlength="500" placeholder="예약 시간, 주차 정보 등"')}
    <label class="inline"><input type="checkbox" name="option" ${p.option?'checked':''}>선택 일정</label>
+   <label class="inline"><input type="checkbox" name="mapOnly" ${p.mapOnly?'checked':''}>일정에서 숨기고 장소·지도에 표시</label>
    ${p.ref?'':field('주소','address',p.address,'maxlength="300"')+
     `<details><summary>링크와 장소 정보</summary>
     ${field('네이버 플레이스 링크','naver',p.naver,'placeholder="https://"','url')}
@@ -257,7 +259,7 @@ function entryFields(p={}){
     ${field('지역','region',p.region)}${field('좌표 (위도, 경도)','coords',p.coords?.join(', '),'placeholder="35.1, 129.0"')}
     ${field('전화','phone',p.phone)}${field('운영 시간','hours',p.hours)}
     ${area('상세 정보','description',p.description)}${area('아이 동반','kids',p.kids)}${area('참고','caution',p.caution)}</details>`}`;
-  modal(p.id?'일정 편집':'일정 추가',form('entry',p.id,fields,p.id?'저장':'일정 추가'));
+  modal(p.id?(p.mapOnly?'장소 편집':'일정 편집'):'일정 추가',form('entry',p.id,fields,p.id?'저장':'일정 추가'));
 }
 
 function checkFields(c={}){
@@ -314,7 +316,7 @@ document.addEventListener('submit',async event=>{
       const p=id?find(id):{id:uid()},from=dayOf(p),to=+value.day;
       delete value.day;
       if(value.source!==p.source)p.official=false;
-      Object.assign(p,value,{option:!!value.option});
+      Object.assign(p,value,{option:!!value.option,mapOnly:!!value.mapOnly});
       if(from!==to){
         if(from!==-1)trip.days[from].entries=trip.days[from].entries.filter(x=>x!==p);
         trip.days[to].entries.push(p);
@@ -394,8 +396,9 @@ document.addEventListener('click',event=>{
       break
     }
     case 'up':case 'down':{
-      const p=find(id),list=trip.days[dayOf(p)].entries,i=list.indexOf(p),j=i+(a==='up'?-1:1);
-      if(!list[j]){b.disabled=true;break}
+      const p=find(id),list=trip.days[dayOf(p)].entries,i=list.indexOf(p),visible=list.filter(x=>!x.mapOnly);
+      const j=list.indexOf(visible[visible.indexOf(p)+(a==='up'?-1:1)]);
+      if(p.mapOnly||j===-1){b.disabled=true;break}
       [list[i],list[j]]=[list[j],list[i]];finish('순서를 바꿨어요.');break
     }
     case 'remove':{
