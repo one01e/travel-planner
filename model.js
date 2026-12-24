@@ -47,14 +47,46 @@ const Planner = (() => {
       })};
     });
     return {id:ident(t.id),name:str(t.name,true),map:t.map==='google'?'google':'naver',start:t.start,days,
+      revision:Number.isSafeInteger(t.revision)&&t.revision>=0?t.revision:0,
       checks:t.checks.map(c=>({id:key(c.id),group:str(c.group)||'준비물',name:str(c.name,true),done:!!c.done}))};
   }
   const bytes = str=>Uint8Array.from(atob(str.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
-  async function unseal(envelope,secret) {
+  async function decodePublished(envelope,secret) {
     const k=await crypto.subtle.importKey('raw',bytes(secret),'AES-GCM',false,['decrypt']);
     const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(envelope.iv)},k,bytes(envelope.data));
-    return validate(JSON.parse(new TextDecoder().decode(plain)));
+    const raw=JSON.parse(new TextDecoder().decode(plain));
+    const latest=raw.latest;
+    if(latest&&(!/^[a-f0-9]{20}$/.test(latest.id)||!/^[-_a-zA-Z0-9]{43}$/.test(latest.key)||latest.id===raw.id))
+      throw Error('전용 링크를 확인해 주세요.');
+    return {trip:validate(raw),latest:latest?{id:latest.id,key:latest.key}:null};
   }
-  return {uid, categories, dateAt, duration, resize, validate, unseal, coords, web};
+  async function unseal(envelope,secret){return (await decodePublished(envelope,secret)).trip}
+  async function readPublished(id,key,fetchEnvelope){
+    const original=await decodePublished(await fetchEnvelope(id),key);
+    if(original.trip.id!==id)throw Error('여행 파일이 일치하지 않아요.');
+    if(!original.latest)return original.trip;
+    try{
+      const target=original.latest;
+      const canonical=await decodePublished(await fetchEnvelope(target.id),target.key);
+      if(canonical.trip.id!==target.id||canonical.latest||canonical.trip.revision<original.trip.revision)
+        throw Error('최신 여행 파일을 확인해 주세요.');
+      return {...canonical.trip,id};
+    }catch{return original.trip}
+  }
+  function publishedShape(trip){
+    return JSON.stringify(validate(trip),(key,value)=>
+      ['revision','map','done','fav'].includes(key)?undefined:value);
+  }
+  function mergePublished(current,latest){
+    const next=validate(latest);
+    if(!current)return next;
+    next.map=current.map;
+    const checks=new Map(current.checks.map(c=>[c.id,c.done]));
+    const favorites=new Map(current.days.flatMap(d=>d.entries).map(p=>[p.id,p.fav]));
+    for(const check of next.checks)if(checks.has(check.id))check.done=checks.get(check.id);
+    for(const place of next.days.flatMap(d=>d.entries))if(favorites.has(place.id))place.fav=favorites.get(place.id);
+    return next;
+  }
+  return {uid, categories, dateAt, duration, resize, validate, unseal, decodePublished, readPublished, publishedShape, mergePublished, coords, web};
 })();
 if (typeof module!=='undefined') module.exports=Planner;

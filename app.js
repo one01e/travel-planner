@@ -1,5 +1,5 @@
 'use strict';
-const {uid, categories, dateAt, duration, resize, validate, unseal, coords, web}=Planner;
+const {uid, categories, dateAt, duration, resize, validate, readPublished, publishedShape, mergePublished, coords, web}=Planner;
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
 const esc=v=>String(v??'').replace(/[<>&'"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;',"'":'&#39;','"':'&quot;'}[c]));
 const paths={
@@ -33,13 +33,15 @@ const dayNow=()=>{const d=new Date();return new Date(+d-d.getTimezoneOffset()*60
 const storageKey='travel-planner:1';
 const launchPattern=/^#open=([a-f0-9]{20})\.([a-zA-Z0-9_-]{43})$/;
 let launchLinks=Object.create(null);
+let publishedShapes=Object.create(null);
+let ready=false,refreshing=false;
 let trips=[],trip=null,day=0,tab=0,filter='전체',query='',region='',mapDay=0,map=null,toastTimer,previous='';
 const dialog=$('#dialog');
 function toast(s){clearTimeout(toastTimer);$('#toast').textContent=s;toastTimer=setTimeout(()=>$('#toast').textContent='',2800)}
 function warn(s){$('#error').hidden=false;$('#error').textContent=s}
 function save(){
   try{
-    const str=JSON.stringify({active:trip?.id,trips,launchLinks});
+    const str=JSON.stringify({active:trip?.id,trips,launchLinks,publishedShapes});
     if((localStorage.getItem(storageKey)||'')!==previous){warn('다른 탭에서 내용이 바뀌었어요. 이 화면의 변경은 저장되지 않으니 파일로 내보낸 뒤 새로고침해 주세요.');return false}
     localStorage.setItem(storageKey,str);previous=str;return true
   }catch{warn('이 브라우저에 저장하지 못했어요. 닫기 전에 내 여행에서 파일로 저장해 주세요.');return false}
@@ -58,21 +60,65 @@ async function openLink(input){
   const parts=launchPattern.exec(hash);
   if(!parts)throw Error('전용 링크가 잘렸어요. 주소 전체를 다시 열어 주세요.');
   const [,id,key]=parts;
+  let existing=trips.find(a=>a.id===id);
   try{
-    let existing=trips.find(a=>a.id===id);
-    // An already opened private trip can launch offline. Keep local edits.
-    if(!existing||launchLinks[id]!==hash){
-      const response=await fetch(`./${id}.json`,{cache:'no-store'});
-      if(!response.ok)throw Error();
-      const t=await unseal(await response.json(),key);
-      if(t.id!==id)throw Error();
-      if(!existing){trips.unshift(t);existing=t}
+    if(navigator.onLine===false)throw Error('오프라인');
+    const latest=await readPublished(id,key,fetchEnvelope);
+    const result=applyPublished(latest);
+    existing=result.trip;
+    if(result.backedUp)toast('최신 일정으로 갱신했어요. 이전 저장본은 내 여행에 있어요.');
+  }catch{
+    if(!existing||launchLinks[id]!==hash)
+      throw Error('일정을 열지 못했어요. 인터넷 연결을 확인하고 원래 전용 링크로 다시 열어 주세요.');
+  }
+  launchLinks[id]=hash;
+  choose(existing);
+  $('#error').hidden=true;
+  if(!input)save();
+}
+async function fetchEnvelope(id){
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),8000);
+  try{
+    const response=await fetch(`./${id}.json?check=${Date.now()}`,{cache:'no-store',signal:controller.signal});
+    if(!response.ok)throw Error('일정을 불러올 수 없어요.');
+    return await response.json();
+  }finally{clearTimeout(timeout)}
+}
+function applyPublished(latest){
+  const index=trips.findIndex(t=>t.id===latest.id),existing=trips[index];
+  if(existing&&(existing.revision||0)>=latest.revision)return {trip:existing,changed:false};
+  const next=mergePublished(existing,latest),shape=publishedShape(latest);
+  let backedUp=false;
+  if(existing){
+    const oldShape=publishedShape(existing);
+    if(oldShape!==shape&&oldShape!==publishedShapes[latest.id]){
+      trips.push({...existing,id:uid(),name:existing.name+' (업데이트 전 저장본)',revision:0});
+      backedUp=true;
     }
-    launchLinks[id]=hash;
-    choose(existing);
-    $('#error').hidden=true;
-    if(!input)save();
-  }catch{throw Error('일정을 열지 못했어요. 인터넷 연결을 확인하고 원래 전용 링크로 다시 열어 주세요.')}
+    trips[index]=next;
+  }else trips.unshift(next);
+  publishedShapes[next.id]=shape;
+  return {trip:next,changed:true,backedUp};
+}
+async function refreshActive(){
+  if(!ready||refreshing||document.hidden||dialog.open||navigator.onLine===false||!trip)return;
+  const hash=launchLinks[trip.id],parts=launchPattern.exec(hash||'');
+  if(!parts)return;
+  const [,id,key]=parts;
+  refreshing=true;
+  try{
+    const latest=await readPublished(id,key,fetchEnvelope);
+    if(dialog.open||trip?.id!==id||launchLinks[id]!==hash||(localStorage.getItem(storageKey)||'')!==previous)return;
+    const result=applyPublished(latest);
+    if(!result.changed)return;
+    trip=result.trip;
+    day=Math.min(day,trip.days.length-1);
+    if(mapDay!==-1)mapDay=Math.min(mapDay,trip.days.length-1);
+    if(save())toast(result.backedUp?'최신 일정으로 갱신했어요. 이전 저장본은 내 여행에 있어요.':'최신 일정으로 갱신했어요.');
+    render();
+  }catch{/* Offline or temporary failure: keep the last saved trip. */}
+  finally{refreshing=false}
 }
 async function init(){
   try{
@@ -83,15 +129,17 @@ async function init(){
       for(const t of trips){
         const link=db.launchLinks?.[t.id];
         if(typeof link==='string'&&launchPattern.exec(link)?.[1]===t.id)launchLinks[t.id]=link;
+        const shape=db.publishedShapes?.[t.id];
+        if(typeof shape==='string')publishedShapes[t.id]=shape;
       }
       choose(trips.find(a=>a.id===db.active)||trips[0]||null,false);
     }
   }catch{warn('저장된 여행을 읽지 못했어요. 브라우저의 저장 공간과 설정을 확인해 주세요.');previous='!'}
   try{
     if(location.hash)await openLink();
-    else if(trip&&launchLinks[trip.id])updateLaunchURL(launchLinks[trip.id]);
+    else if(trip&&launchLinks[trip.id]){updateLaunchURL(launchLinks[trip.id]);await openLink()}
   }catch(e){warn(e.message)}
-  render();
+  render();ready=true;
 }
 const entries=()=>trip.days.flatMap(d=>d.entries);
 const find=id=>entries().find(p=>p.id===id);
@@ -267,7 +315,7 @@ function checkFields(c={}){
   modal(c.id?'준비물 편집':'준비물 추가',form('check',c.id,field('항목','name',c.name,'required maxlength="500"')+field('묶음','group',c.group||'준비물','list="groups" maxlength="80"')+`<datalist id="groups">${options(groups)}</datalist>`));
 }
 function remove(type,id){
-  if(type==='trip'){delete launchLinks[id];trips=trips.filter(t=>t.id!==id);choose(trips[0]||null)}
+  if(type==='trip'){delete launchLinks[id];delete publishedShapes[id];trips=trips.filter(t=>t.id!==id);choose(trips[0]||null)}
   if(type==='entry'){
     for(const d of trip.days){
       d.entries=d.entries.filter(p=>p.id!==id);
@@ -364,10 +412,10 @@ document.addEventListener('click',event=>{
   const {act:a,id}=b.dataset;
   switch(a){
     case 'home':choose(null);render(true);break;
-    case 'pasteLink':modal('전용 링크 열기',form('link','',field('여행 링크','link','','required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…#open=…"')+'<p class="hint">처음 받은 링크를 붙여 넣으세요. 이미 저장한 여행은 이 기기에서 수정한 내용으로 열려요.</p>','여행 열기'));break;
+    case 'pasteLink':modal('전용 링크 열기',form('link','',field('여행 링크','link','','required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…#open=…"')+'<p class="hint">기존 전용 링크를 붙여 넣으세요. 인터넷에 연결되어 있으면 최신 배포 일정을 확인해요.</p>','여행 열기'));break;
     case 'trips':modal('내 여행',tripButtons()+action('new',ico('plus')+'새 여행','primary wide')+action('pasteLink',ico('arrow',17)+'전용 링크 열기','outline wide')+
       `<div class="links tools">${action('import',ico('open',16)+'파일 불러오기','outline')}${trip?action('export',ico('save',16)+'현재 여행 저장','outline'):''}</div><p class="hint">이 브라우저에만 저장돼요. 기기를 바꾸거나 브라우저 데이터를 지우기 전에 여행별로 파일을 저장해 주세요. 내보낸 파일에는 일정과 메모가 그대로 포함돼요.</p>`);break;
-    case 'select':choose(trips.find(t=>t.id===id));finish('여행을 열었어요.',true);break;
+    case 'select':choose(trips.find(t=>t.id===id));finish('여행을 열었어요.',true);refreshActive();break;
     case 'settings':modal('여행 설정',tripFields(trip));break;
     case 'new':modal('새 여행',tripFields(null));break;
     case 'import':$('#upload').click();break;
@@ -412,6 +460,12 @@ document.addEventListener('click',event=>{
 window.addEventListener('hashchange',async()=>{
   if(location.hash){try{await openLink();dialog.close();render(true)}catch(e){warn(e.message)}}
 });
+window.addEventListener('focus',refreshActive);
+window.addEventListener('pageshow',refreshActive);
+window.addEventListener('online',refreshActive);
+document.addEventListener('visibilitychange',refreshActive);
+dialog.addEventListener('close',refreshActive);
+setInterval(refreshActive,60000);
 if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
 init();
 
